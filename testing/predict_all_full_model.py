@@ -1,17 +1,23 @@
 """LLM predictions + roberta-large embeddings fused by an MLP, on fixed-test training regimes.
 
-For every text of an articles JSON (dataset_scripts/article_creation.ipynb, read by dataset_scripts/json_dataset.py):
+Runs on every articles JSON (dataset_scripts/article_creation.ipynb, read by dataset_scripts/json_dataset.py) one after
+the other -- by default the baseline in data/ and then the nine struct / var / rho JSONs in data/articles/jsons -- with
+exactly the same models, split and regimes for each; --json picks others. For every text of a JSON:
 
   embedding   the [CLS] embedding of roberta-large. LEARNABLE by default: roberta-large is fine-tuned together with the MLP head
               inside every model that uses it (--roberta-lr, --ft-*; each training starts from the pretrained weights).
               --no-finetune-roberta: the pretrained, FROZEN encoder instead (embeddings computed once, cached on disk)
   LLM label   the zero-shot label of GPT-5 nano (one OpenRouter call per text, cached; missing ones are created unless
               --no-make-llm-labels). The same zero-shot setting for training and test texts, so the fusion is trained on the
-              kind of LLM label it later sees.
-  time series the generated daily series of data/TSs_noise (default infl_gen, unemply_gen; business days 1970-2025; the real
-              macro series of data/TSs_macro with --ts-dir data/TSs_macro --ts-series DFF DGS10 DGS2 NASDAQCOM): the last --ts-window observations up to the
-              date of the text, one frozen TimesFM encoder embedding per series, mean-pooled over the series (computed once,
-              cached on disk). Switch off with --no-ts.
+              kind of LLM label it later sees. Texts that another JSON shares (the OUT texts of struct / var / rho are the
+              baseline's) take the label from that JSON's cache (testing/predict_llm_gpt5_nano.py uses the same caches).
+  time series the series the JSON's texts were written from: inflation and unemployment of its full daily series
+              data/stock_prices/full_series/full_<dataset>.csv (data_gen.ipynb; business days 1970-2025), so the struct /
+              var / rho JSONs each get their own breaks, variances and rho. --ts-dir instead takes the same <series>.csv
+              (Date,value) for every JSON: --ts-dir data/TSs_noise (infl_gen, unemply_gen; noise, unrelated to the texts),
+              or the real macro series with --ts-dir data/TSs_macro --ts-series DFF DGS10 DGS2 NASDAQCOM. The last
+              --ts-window observations up to the date of the text, one frozen TimesFM encoder embedding per series,
+              mean-pooled over the series (computed once, cached on disk). Switch off with --no-ts.
 
 The data is split once into a stratified training set and a held-out test set. Each model is then trained
 on 10, 20, ..., 100 percent of the training set and evaluated on the same full test set.
@@ -35,18 +41,22 @@ regime, early stopping on the other 10 %
 (--patience); the fixed test set is never used for any choice.
 
 Scores: accuracy, macro-F1, and weighted-F1 per training regime, also split by text type (clean content texts,
-content-free fillers with a random label, content texts with a deliberately flipped label).
+content-free fillers with a random label, content texts with a deliberately flipped label) and by period (IN = inside a
+window of data_gen.ipynb, OUT = outside).
 
 Writes to ./outputs/predict_all_full_model/ (repo root). <out> = <name>_<run time>[_finetuned][_<out-tag>]: <name> without the
 JSON's creation time stamp (_YYYYMMDD_HHMMSS), then the start time of this run (so no run overwrites another), _finetuned
 when roberta learns:
     <out>_regime_predictions.csv  one row per test text, model, and training percentage
     <out>_regime_scores.csv       one row per training percentage, model, and text type
+    summary_<run time>[_finetuned][_<out-tag>].csv  the scores of every dataset of the run in one table
     embeddings/<model>_<hash>.npy   the cached embeddings (keyed by model and texts)
     embeddings/tsx_<series>_w<window>_<hash>.npy   the cached per-series time series embeddings (texts x series x 1280;
                                                    keyed by series, window and dates)
 
-    python testing/predict_all_full_model.py                        # missing LLM labels via OpenRouter (key from .env), then the rest
+    python testing/predict_all_full_model.py                        # all 10 datasets; missing LLM labels via OpenRouter (key from .env)
+    python testing/predict_all_full_model.py --json data/articles/jsons/articles_inflation_unemployment_var_high_seed7_n5000.json
+    python testing/predict_all_full_model.py --ts-dir data/TSs_noise   # control: the same noise series for every dataset
     python testing/predict_all_full_model.py --no-make-llm-labels   # never call the API: stop if LLM labels are missing
     python testing/predict_all_full_model.py --json data/<articles>.json --roberta-model roberta-base --limit 300   # smoke test
 """
@@ -89,10 +99,14 @@ LABELS = list(json_dataset.LABEL_MAP.values())           # dovish, hawkish, neut
 TEXT = json_dataset.TEXT_COLUMN
 OUT_DIR = REPO_ROOT / "outputs" / "predict_all_full_model"
 LLM_CACHE_DIR = REPO_ROOT / "outputs" / "llm_cache"
-DATA_DIR = REPO_ROOT / "data"                            # default: the newest articles JSON here
-TS_DIR = DATA_DIR / "TSs_noise"                          # <series>.csv with the columns Date,value
-TS_SERIES = ["infl_gen", "unemply_gen"]                  # the generated inflation and unemployment series (business days, 1970-2025);
-                                                         # the real ones: --ts-dir data/TSs_macro --ts-series DFF DGS10 DGS2 NASDAQCOM
+DATA_DIR = REPO_ROOT / "data"
+JSONS_DIR = DATA_DIR / "articles" / "jsons"              # the struct / var / rho JSONs (default: all of them, after the baseline)
+BASELINE_GLOB = "articles_all_commodities_baseline_*.json"   # the baseline JSON in data/
+FULL_SERIES_DIR = DATA_DIR / "stock_prices" / "full_series"  # the series every JSON's texts were written from (data_gen.ipynb)
+FULL_SERIES_COLUMNS = {"inflation": "inflation_price", "unemployment": "unemployment_price"}
+TS_SERIES = ["infl_gen", "unemply_gen"]                  # with --ts-dir: <series>.csv (Date,value), e.g. --ts-dir data/TSs_noise
+                                                         # (generated noise series, unrelated to the texts) or the real ones:
+                                                         # --ts-dir data/TSs_macro --ts-series DFF DGS10 DGS2 NASDAQCOM
                                                          # (DGS2 starts 1976-06 and NASDAQCOM 1971-02, see series_windows(early=...))
 TS_MODEL = "google/timesfm-2.5-200m-transformers"
 MODELS = ("llm", "logreg", "xgboost", "roberta_mlp", "fusion_mlp")
@@ -125,16 +139,32 @@ def read_llm_cache(folder: Path) -> dict[str, int]:
     return preds
 
 
+def other_llm_caches(llm_model: str, own: Path) -> dict[str, int]:
+    """Labels of the zero-shot caches of the OTHER articles JSONs (same LLM, same zero-shot setting). The struct / var / rho
+    JSONs share their 2500 OUT texts with the baseline, whose cache holds their labels."""
+    preds: dict[str, int] = {}
+    for folder in sorted(LLM_CACHE_DIR.glob(f"predict_all_train_{llm_model}_zero_shot_articles_*")):
+        if folder != own and folder.is_dir():
+            preds.update(read_llm_cache(folder))
+    return preds
+
+
 def llm_labels(df: pd.DataFrame, args) -> np.ndarray:
     folder = llm_cache_folder(args.llm_model, args.name)
-    cached = read_llm_cache(folder) if folder.is_dir() else {}
+    own = read_llm_cache(folder) if folder.is_dir() else {}
+    cached = {**other_llm_caches(args.llm_model, folder), **own}          # this JSON's own cache wins
+    print(f"LLM labels: {int(df[TEXT].isin(own).sum())} from this JSON's cache, "
+          f"{int((~df[TEXT].isin(own) & df[TEXT].isin(cached)).sum())} from other JSONs' caches (identical texts)")
     missing = df[~df[TEXT].isin(cached)]
     if len(missing) and args.make_llm_labels:
         import predict_all_files_llm as llm_files  # OpenRouter; writes the cache into `folder`
+        from predict_llm_gpt5_nano import drop_failed  # textclassify would return failed calls as cached ([1, 0, 0])
+        if folder.is_dir() and (n := drop_failed(folder)):
+            print(f"LLM: removed {n} failed calls from the cache (they are asked again)")
         print(f"LLM: {len(missing)} texts without a label -> {len(missing)} calls to {args.llm_model_id} (zero-shot)")
         llm_files.build(args.llm_model_id, folder.name.removeprefix("predict_all_"), 0).predict(
             train_df=None, test_df=missing[json_dataset.MODEL_COLUMNS].reset_index(drop=True))
-        cached = read_llm_cache(folder)
+        cached = {**cached, **read_llm_cache(folder)}
         missing = df[~df[TEXT].isin(cached)]
     if len(missing):
         raise SystemExit(f"{len(missing)} of {len(df)} texts have no LLM label in {folder} -- run without --no-make-llm-labels "
@@ -169,7 +199,28 @@ def embeddings(df: pd.DataFrame, args) -> np.ndarray:
 
 # ---- time series embeddings (--ts-dir, default data/TSs_noise) ---------------------------------------------------------------------------
 
-def series_windows(path: Path, dates: np.ndarray, window: int, early: str = "first") -> tuple[list[np.ndarray], int, int]:
+def ts_sources(json_path: Path, args) -> list[tuple[str, Path, str]]:
+    """(series name, csv, value column) of the time series input of one JSON.
+
+    Default: the series the JSON's texts were written from -- its full daily series in data/stock_prices/full_series
+    (data_gen.ipynb), columns inflation_price and unemployment_price. --ts-dir instead: <series>.csv with Date,value
+    for every --ts-series (the same series for every JSON, e.g. the noise series of data/TSs_noise)."""
+    if args.ts_dir is not None:
+        return [(s, args.ts_dir / f"{s}.csv", "value") for s in args.ts_series]
+    m = re.match(r"articles_(inflation_unemployment_(?:struct|var|rho)_(?:low|medium|high)_seed\d+)", json_path.stem)
+    if m:
+        path = FULL_SERIES_DIR / f"full_articles_{m.group(1)}.csv"
+    elif json_path.stem.startswith("articles_all_commodities_baseline"):
+        path = FULL_SERIES_DIR / "full_baseline_inflation_unemployment_trial_seed7.csv"
+    else:
+        raise SystemExit(f"no full series known for {json_path.name} -- pass --ts-dir/--ts-series or --no-ts")
+    if not path.exists():
+        raise SystemExit(f"time series of {json_path.name} not found: {path}")
+    return [(name, path, column) for name, column in FULL_SERIES_COLUMNS.items()]
+
+
+def series_windows(path: Path, dates: np.ndarray, window: int, early: str = "first",
+                   column: str = "value") -> tuple[list[np.ndarray], int, int]:
     """For every date the last `window` observations of the series up to and including that date (window 0 = all of them).
     Returns (windows, n_short, n_early).
 
@@ -181,7 +232,11 @@ def series_windows(path: Path, dates: np.ndarray, window: int, early: str = "fir
 
     The window counts observations, not calendar days: with the daily series (DFF every calendar day, DGS10 / DGS2 /
     NASDAQCOM on business days) 60 = about two months (DFF) or twelve weeks. A monthly series would count months."""
-    raw = pd.read_csv(path, parse_dates=["Date"]).sort_values("Date")
+    raw = pd.read_csv(path)
+    date_col = "Date" if "Date" in raw.columns else "date"                   # TSs_* files: Date,value; full series: date,...
+    raw = raw[[date_col, column]].rename(columns={date_col: "Date", column: "value"})
+    raw["Date"] = pd.to_datetime(raw["Date"])
+    raw = raw.sort_values("Date")
     raw["value"] = pd.to_numeric(raw["value"], errors="coerce").ffill()       # gaps (holidays): the last known value
     raw = raw.dropna(subset=["value"])
     stamps, values = raw["Date"].to_numpy().astype("datetime64[ns]"), raw["value"].to_numpy(np.float32)
@@ -201,19 +256,23 @@ def ts_embeddings(df: pd.DataFrame, args) -> np.ndarray:
     """One frozen TimesFM embedding per series and text (identical windows are embedded once): (texts, series, 1280).
     fusion_ts_mlp averages it over the series, fusion_ts_cross_mlp feeds it to the trainable CrossTSTransformer."""
     dates = pd.to_datetime(df[json_dataset.DATE_COLUMN]).to_numpy()
-    key = hashlib.md5(("\x1f".join(df[json_dataset.DATE_COLUMN]) + f"|{args.ts_model}|{args.ts_dir.resolve()}").encode()).hexdigest()[:12]
+    sources = "|".join(f"{p.resolve()}:{c}" for _, p, c in args.ts_src)    # which files and columns (the old key: --ts-dir)
+    if args.ts_dir is not None:
+        sources = str(args.ts_dir.resolve())
+    key = hashlib.md5(("\x1f".join(df[json_dataset.DATE_COLUMN]) + f"|{args.ts_model}|{sources}").encode()).hexdigest()[:12]
     path = OUT_DIR / "embeddings" / f"tsx_{'-'.join(args.ts_series)}_w{args.ts_window}_{key}.npy"
     if path.exists():
         print(f"time series embeddings: {path.name} (cached)")
         return np.load(path)
     from textclassify.timeseries import TSEmbedder
-    print(f"time series embeddings: {args.ts_model} on {', '.join(args.ts_series)} (window {args.ts_window or 'full'}) ...")
+    print(f"time series embeddings: {args.ts_model} on {', '.join(f'{n} ({p.name})' for n, p, _ in args.ts_src)} "
+          f"(window {args.ts_window or 'full'}) ...")
     t0 = time.time()
     device = "cuda" if torch.cuda.is_available() else "cpu"
     encoder = TSEmbedder(args.ts_model, pooling="mean").to(device).eval()
     per_series = []
-    for name in args.ts_series:
-        windows, n_short, n_early = series_windows(args.ts_dir / f"{name}.csv", dates, args.ts_window, args.ts_early)
+    for name, csv_path, column in args.ts_src:
+        windows, n_short, n_early = series_windows(csv_path, dates, args.ts_window, args.ts_early, column)
         unique: dict[bytes, int] = {}
         index = np.array([unique.setdefault(w.tobytes(), len(unique)) for w in windows])
         first = {i: k for k, i in reversed(list(enumerate(index)))}           # unique id -> first text with that window
@@ -480,8 +539,11 @@ def scores(y, p) -> dict:
 def main() -> None:
     run_stamp = datetime.now().strftime("%Y%m%d_%H%M%S")      # start of this run: in every output file name
     parser = argparse.ArgumentParser()
-    parser.add_argument("--json", type=Path, help="articles JSON (default: the newest in data/)")
-    parser.add_argument("--name", help="dataset name for the LLM cache and output files (default: the JSON's file name)")
+    parser.add_argument("--json", type=Path, nargs="+",
+                        help="articles JSON(s), run one after the other (default: the baseline in data/, then every "
+                             "struct / var / rho JSON in data/articles/jsons)")
+    parser.add_argument("--name", help="dataset name for the LLM cache and output files (default: the JSON's file name; "
+                                       "only with a single --json)")
     parser.add_argument("--make-llm-labels", action=argparse.BooleanOptionalAction, default=True,
                         help="create missing zero-shot LLM labels via OpenRouter (paid; only texts not cached yet; "
                              "--no-make-llm-labels = cache only)")
@@ -505,8 +567,12 @@ def main() -> None:
     parser.add_argument("--cross-layers", type=int, default=1, help="encoder layers of the CrossTSTransformer")
     parser.add_argument("--cross-heads", type=int, default=4, help="attention heads of the CrossTSTransformer (divides --cross-hidden)")
     parser.add_argument("--out-tag", help="suffix of the output file names, e.g. noise (so a control run does not overwrite the main one)")
-    parser.add_argument("--ts-dir", type=Path, default=TS_DIR, help="folder with <series>.csv (columns Date,value)")
-    parser.add_argument("--ts-series", nargs="+", default=TS_SERIES, help="series names = file names in --ts-dir")
+    parser.add_argument("--ts-dir", type=Path, default=None,
+                        help="folder with <series>.csv (columns Date,value), the same series for every JSON, e.g. "
+                             "data/TSs_noise (default: none -- every JSON gets the inflation and unemployment series its "
+                             "texts were written from, data/stock_prices/full_series/full_<dataset>.csv)")
+    parser.add_argument("--ts-series", nargs="+", default=TS_SERIES,
+                        help="with --ts-dir: series names = file names in --ts-dir (default: infl_gen unemply_gen)")
     parser.add_argument("--ts-window", type=int, default=60,
                         help="last N observations up to the text's date, per series (daily series: days; 0 = whole history)")
     parser.add_argument("--ts-early", choices=("first", "error"), default="first",
@@ -538,16 +604,53 @@ def main() -> None:
     args = parser.parse_args()
     if args.cross_hidden % args.cross_heads:
         parser.error("--cross-hidden must be divisible by --cross-heads")
-
-    json_path = args.json if args.json else json_dataset.latest_json(DATA_DIR)
-    df = json_dataset.read_articles_json(json_path, drop_meta_text=args.drop_meta_text)
-    args.name = args.name or json_path.stem
     args.llm_model_id = args.llm_model_id or f"openai/{args.llm_model}"
+    args.run_stamp = run_stamp
+
+    # the baseline first: the struct / var / rho JSONs share its OUT texts (and their LLM labels)
+    paths = args.json or (sorted(DATA_DIR.glob(BASELINE_GLOB)) + sorted(JSONS_DIR.glob("articles_*.json")))
+    paths = [Path(p).resolve() for p in paths if not Path(p).name.endswith("_failures.json")]
+    if not paths:
+        raise SystemExit(f"no articles JSON in {DATA_DIR} or {JSONS_DIR}")
+    if missing := [str(p) for p in paths if not p.exists()]:
+        raise SystemExit("not found:\n  " + "\n  ".join(missing))
+    if args.name and len(paths) > 1:
+        parser.error("--name only with a single --json")
+    if args.ts:                                               # check every time series file before the long runs start
+        for p in paths:
+            ts_sources(p, args)
+    print(f"{len(paths)} dataset(s): " + ", ".join(p.stem for p in paths))
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    name_arg, summary = args.name, []
+    for i, json_path in enumerate(paths, 1):
+        print(f"\n{'=' * 30} [{i}/{len(paths)}] {json_path.name} {'=' * 30}")
+        args.name = name_arg or json_path.stem
+        summary.append(run_dataset(json_path, args))
+        gc.collect()
+    summary = pd.concat(summary, ignore_index=True)
+    stem = f"summary_{run_stamp}" + ("_finetuned" if args.finetune_roberta else "") + (f"_{args.out_tag}" if args.out_tag else "")
+    summary.to_csv(OUT_DIR / f"{stem}.csv", index=False)
+    if len(paths) > 1:
+        table = summary[summary["texts"] == "all"].pivot_table(index=["dataset", "train_percent"], columns="model",
+                                                               values="f1_macro", sort=False)
+        print("\n=== macro-F1 on the fixed test set, all datasets ===")
+        print(table.round(3).to_string())
+    print(f"\nSaved: {OUT_DIR / stem}.csv (the scores of every dataset of this run)")
+
+
+def run_dataset(json_path: Path, args) -> pd.DataFrame:
+    """The whole evaluation for one articles JSON; returns its score table (with a dataset column)."""
+    run_stamp = args.run_stamp
+    df = json_dataset.read_articles_json(json_path, drop_meta_text=args.drop_meta_text)
     if args.limit:
         df = df.head(args.limit).reset_index(drop=True)
     y = df["label"].to_numpy()
-    print(f"{json_path.name}: {len(df)} texts, {int(df['filler'].sum())} fillers, {int(df['label_flipped'].sum())} flipped labels")
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    print(f"{json_path.name}: {len(df)} texts ({int(df['IN'].sum())} IN), {int(df['filler'].sum())} fillers, "
+          f"{int(df['label_flipped'].sum())} flipped labels")
+    if args.ts:
+        args.ts_src = ts_sources(json_path, args)
+        args.ts_series = [name for name, _, _ in args.ts_src]           # names of the CrossTSTransformer's series
 
     llm = llm_labels(df, args)
     if args.finetune_roberta:
@@ -575,6 +678,8 @@ def main() -> None:
         "clean": ~(df["filler"].iloc[test_idx] | df["label_flipped"].iloc[test_idx]).to_numpy(),
         "filler": df["filler"].iloc[test_idx].to_numpy(),
         "flipped": df["label_flipped"].iloc[test_idx].to_numpy(),
+        "IN": (df["IN"].iloc[test_idx] == 1).to_numpy(),             # inside a window of data_gen.ipynb (break / variance / rho)
+        "OUT": (df["IN"].iloc[test_idx] == 0).to_numpy(),
     }
 
     prediction_rows, score_rows = [], []
@@ -624,6 +729,7 @@ def main() -> None:
                     "prediction": json_dataset.LABEL_MAP[preds[model][row_idx]],
                     "filler": df["filler"].iloc[original_idx],
                     "label_flipped": df["label_flipped"].iloc[original_idx],
+                    "IN": df["IN"].iloc[original_idx],
                 })
         print(f"train {percent:3d}% ({len(tr)} texts, {time.time() - t0:.0f}s): " +
               "  ".join(f"{m} {scores(y[test_idx], preds[m])['f1_macro']:.3f}" for m in models))
@@ -639,6 +745,9 @@ def main() -> None:
             f"{m} {rows.loc[m, 'f1_macro']:.3f} ({rows.loc[m, 'accuracy']:.3f})"
             for m in models if m in rows.index))
     print(f"\nSaved in {OUT_DIR}: {out_name}_regime_predictions.csv, {out_name}_regime_scores.csv")
+    scores_df.insert(0, "dataset", json_path.stem)
+    return scores_df
+
 
 if __name__ == "__main__":
     main()
