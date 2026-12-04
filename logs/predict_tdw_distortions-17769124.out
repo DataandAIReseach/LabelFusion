@@ -1,0 +1,7 @@
+GPU 0: NVIDIA A100-SXM4-80GB (UUID: GPU-092146af-4f84-030b-2b36-070438bd9a28)
+downloading -> /user/schlee2/u19147/.cache/huggingface/hub/models--roberta-large/snapshots/722cf37b1afa9454edce342e7895e588b6ff1d59 /user/schlee2/u19147/.cache/huggingface/hub/models--google--timesfm-2.5-200m-transformers/snapshots/5a9806b9b291fad9233b5249d88263f1846304d3
+5-fold cross-validation: 9 run(s), regimes [10, 20, 30, 40, 50, 60, 70, 80, 90, 100], output /mnt/ceph-ssd/workspaces/ws/scc_uwvn_kneib/u19147-labelFusion/outputs/predict_tdw_distortions
+
+============================== [1/9] var_low, seed 5768 ==============================
+var_low: 5000 texts (2500 IN), 5 folds, to run: [1, 2, 3, 4, 5]
+time series: inflation (full_articles_inflation_unemployment_var_low_seed7.csv), unemployment (full_articles_inflation_unemployment_var_low_seed7.csv)

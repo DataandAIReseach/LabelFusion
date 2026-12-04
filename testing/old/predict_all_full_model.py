@@ -355,11 +355,16 @@ def onehot(labels: np.ndarray) -> np.ndarray:
     return np.eye(len(LABELS), dtype=np.float32)[labels]
 
 
+def val_size(n: int) -> float:
+    """10 % of a regime for early stopping, but at least one text per class (tiny regimes, e.g. 25 texts)."""
+    return max(0.1, len(LABELS) / n)
+
+
 def train_predict_mlp(emb_tr, llm_tr, y_tr, emb_te, llm_te, args, seed: int, ts_tr=None, ts_te=None) -> np.ndarray:
     """Train on 90 % of a regime with early stopping on the other 10 %, then predict the test set.
     ts_tr / ts_te: the time series embeddings (None = a model without the time series branch)."""
     torch.manual_seed(seed)
-    idx_fit, idx_val = train_test_split(np.arange(len(y_tr)), test_size=0.1, random_state=seed, stratify=y_tr)
+    idx_fit, idx_val = train_test_split(np.arange(len(y_tr)), test_size=val_size(len(y_tr)), random_state=seed, stratify=y_tr)
     t = lambda a: torch.tensor(a, dtype=torch.float32)  # noqa: E731
 
     def standardiser(x):                                                  # fitted on the fitting part only
@@ -451,7 +456,7 @@ def train_predict_finetuned(enc: dict, tr: np.ndarray, te: np.ndarray, llm: np.n
     llm is the LLM one-hot (all zeros = no LLM input)."""
     torch.manual_seed(seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    pos_fit, pos_val = train_test_split(np.arange(len(tr)), test_size=0.1, random_state=seed, stratify=y[tr])
+    pos_fit, pos_val = train_test_split(np.arange(len(tr)), test_size=val_size(len(tr)), random_state=seed, stratify=y[tr])
     fit, val = tr[pos_fit], tr[pos_val]
     llm_t, y_t = torch.tensor(llm, dtype=torch.float32), torch.tensor(y)
     if ts is not None:                                                    # standardised on the fitting part only

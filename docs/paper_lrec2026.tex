@@ -1,0 +1,304 @@
+% LREC 2026 Example;
+% LREC Is now using templates similar to the ACL ones.
+\documentclass[10pt, a4paper]{article}
+
+\usepackage[final]{lrec2026} % this is the new style
+% the 'review' option anonymizes the paper following submission guideline
+% the 'final' option produces the camera ready version (non anonymized)
+% default version is 'final', so use review option for submission
+\usepackage{amsmath}
+\usepackage{booktabs}
+
+\title{LabelFusion-TS: Fusing Large Language Models, Transformer Encoders, and Financial Time Series for Monetary-Policy Stance Classification}
+
+\name{Michael Schlee$^{1}$, Fabian Lukassen$^{1}$, Christoph Weisser$^{2}$}
+
+\address{$^{1}$Centre for Statistics, Georg-August-Universit\"at G\"ottingen, Germany \\
+         $^{2}$Hochschule Bielefeld (HSBI) - University of Applied Sciences and Arts, Bielefeld, Germany \\
+         michael.schlee@uni-goettingen.de, fabian.lukassen@uni-goettingen.de, christoph.weisser@hsbi.de\\}
+
+
+\abstract{
+Each paper must include an abstract of 150 to 200 words in 9 pt with interlinear spacing of 10 pt. The heading Abstract should be centered, 10 pt bold.
+ \\ \newline \Keywords{keyword1, keyword2, keyword3} }
+
+\begin{document}
+
+\maketitleabstract
+
+\section{Introduction}
+dasdad
+\section{Related Work}
+asdasdas
+\section{Data}
+
+\subsection{Time Series}
+\label{sec:timeseries}
+
+We simulate the time series instead of using the observed ones for two reasons: the labels of
+the texts can then be computed from known series (Section~\ref{sec:text-generation}), and we
+control exactly when and how the series deviate from their normal behavior. We simulate two
+U.S. indicators, the inflation rate $\pi_t$ (year-over-year change of the consumer price index)
+and the unemployment rate $u_t$, both in percent, for each of the 14\,610 business days from
+1~January 1970 to 31~December 2025. All random draws are seeded, so the series are
+reproducible.
+
+\paragraph{Baseline.}
+Each series $x \in \{\pi, u\}$ is the sum of a smooth long-run trend and white noise,
+\begin{equation}
+  x^0_t = \tau_x(t) + \varepsilon_{x,m(t)}, \qquad
+  \varepsilon_{x,m} \sim \mathcal{N}(0, \sigma_x^2)\ \text{i.i.d.},
+\end{equation}
+where $m(t)$ is the calendar month of day $t$: as in the officially published monthly
+statistics, the noise changes only once per month. The trend $\tau_x$ is an asymmetric
+Gaussian hump, with separate base levels and widths before and after its peak, plus three slow
+Gaussian bumps with widths of at least 1.5 years. Its parameters are fitted by least squares to
+the 3-year centered moving average of the observed monthly series 1970--2025 (FRED series
+CPIAUCSL, converted to the 12-month percent change, and UNRATE). The trend reproduces the
+inflation wave of the 1970s, which peaks at 10.2\,\% in late 1980, the low-inflation period of
+the 2010s and the surge around 2022, as well as the high unemployment of the 1980s, the early
+1990s and after the financial crisis (peak 9.2\,\% in 2011). Business cycles and short spikes,
+such as the jump in unemployment in 2020, are deliberately not modeled; the root-mean-square
+deviation from the observed monthly series is therefore 1.5\,pp for inflation and 1.0\,pp for
+unemployment. The noise standard deviations, $\sigma_\pi = 0.22$ and $\sigma_u = 0.10$\,pp,
+are robust (MAD-based) estimates of the standard deviation of the observed month-to-month
+changes, divided by $\sqrt{2}$. The two noise processes are independent.
+
+\paragraph{Perturbation windows.}
+Unusual episodes are confined to windows. Their number is drawn between 11 and 17 (realized:
+17) and their lengths uniformly between 60 and 750 business days (realized: 63--690, mean
+437). The windows are spread evenly over the sample with a random shift, keeping at least 20
+business days between consecutive windows. They lie between April 1974 and January 2024, cover
+51\,\% of all business days, are not tied to historical events, and are the same in all
+datasets. In window~$j$, which starts on day $b_j$ and lasts $h_j$ days, each perturbation is
+strongest at the start and decays linearly to zero by the end, with weight
+$f_t = 1 - (t - b_j)/h_j$. Outside the windows $f_t = 0$, and every perturbed series equals the
+baseline exactly. We use three types of perturbation, each at three intensity levels
+(Table~\ref{tab:perturbations}). Within a type, the levels differ only in the size of the
+effect; all other random draws are shared.
+
+\textit{Structural break.} Both series jump at the start of the window and return linearly to
+the baseline:
+\[
+  \pi_t = \pi^0_t + \delta_j f_t, \qquad u_t = u^0_t + (0.5\,\delta_j + \eta_j)\, f_t,
+\]
+with $\eta_j \sim \mathcal{N}(0, 0.1^2)$. The sign of $\delta_j$ is random; since unemployment
+shifts by about half the inflation jump, the two series move up or down together.
+
+\textit{Variance.} Both series receive additional noise,
+$x_t = x^0_t + k_j\,\sigma_x f_t\, z_{x,t}$ with $z_{x,t} \sim \mathcal{N}(0,1)$. Unlike the
+baseline noise, it is drawn for every business day. At the start of a window, the noise
+standard deviation rises to $\sqrt{1+k_j^2}$ times its normal level.
+
+\textit{Correlation.} The unemployment noise is mixed with the inflation noise,
+\[
+  u_t = \tau_u(t) + \rho_t \tfrac{\sigma_u}{\sigma_\pi}\, \varepsilon_{\pi,m(t)}
+        + \sqrt{1-\rho_t^2}\; \varepsilon_{u,m(t)},
+\]
+with $\rho_t = \rho f_t$, so that the two noises are correlated with $\rho_t$ while their
+variances stay unchanged;
+inflation remains the baseline. Averaged over the windows, the correlation between the monthly
+shocks is 0.20, 0.34 and 0.44 for the three levels, compared with 0.01 outside.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Perturbation & low & medium & high \\
+\midrule
+Break, $|\delta_j|$ (pp) & 0.5--1.0 & 1.0--2.0 & 2.0--3.5 \\
+Variance, $k_j$          & 1--2     & 2--4     & 4--8     \\
+Correlation, $\rho$      & 0.4      & 0.7      & 0.9      \\
+\bottomrule
+\end{tabular}
+\caption{Intensity levels of the perturbations at the start of a window: the inflation jump
+$|\delta_j|$, the extra noise $k_j$ as a multiple of $\sigma_x$, and the noise correlation
+$\rho$. $|\delta_j|$ and $k_j$ are drawn uniformly from the given range for each window; all
+effects decay linearly to zero by the end of the window.}
+\label{tab:perturbations}
+\end{table}
+
+\paragraph{Observations.}
+Each dataset contains 5\,000 observations, half of them inside windows. The 2\,500 OUT dates
+are spread evenly over the business days outside the windows (about every third day). The
+2\,500 IN dates are allocated to the windows in proportion to their length. Within a window,
+day $k = 1, \dots, h_j$ after its start is drawn with probability proportional to $k^{-0.3}$,
+a truncated Zipf distribution \citep{boamahaddo2023discrete}. The exponent follows the
+power-law decay of excess market activity after extreme price changes reported by
+\citet{zawadowski2004short}. Dates shortly after the onset of an episode are thus
+over-represented: 33\,\% of the IN dates fall into the first quarter of their window. The dates
+are identical in all nine perturbed datasets. The baseline dataset uses the same OUT dates and
+draws its 2\,500 IN dates uniformly from the same windows.
+
+\paragraph{Topics.}
+Each observation is assigned the indicator or indicators its text discusses. The number of
+topics follows a Poisson distribution with mean 1.2 truncated to $\{1, 2\}$, so 37.5\,\% of the
+texts discuss both series. For a single topic, both indicators are equally likely outside the
+windows. Inside the windows, attention shifts towards inflation. In the baseline, break and
+variance datasets, inflation is chosen with a probability that declines slowly from 0.78 in
+1970 to 0.75 in 2025. In the correlation datasets, this probability is 0.69, 0.56 and 0.50 at
+low, medium and high intensity, so the two indicators are discussed more evenly the more closely
+they move together. Within the break and variance datasets, the topics are identical across
+intensity levels, so only the series differ.
+
+\subsection{Text Generation}
+\label{sec:text-generation}
+
+For each of the 5\,000 sampled observations of a dataset (Section~\ref{sec:timeseries}) we
+generate one short text in the style of FOMC communication. An observation~$i$ consists of a
+business day $t_i$ between 1970 and 2025, the topic of the text (the inflation rate, the
+unemployment rate, or both) and an indicator of whether $t_i$ lies inside a perturbation window
+(IN) or not (OUT). The label of a text is not chosen by the language model but derived from the
+simulated series; the model only has to express it. The texts are written by Claude Haiku~5.5
+(medium reasoning effort, default sampling parameters) via the OpenRouter API. We deliberately
+chose a generator outside the GPT family, to which our LLM classifiers belong, so that the
+classifiers are not evaluated on text written in their own style.
+
+\paragraph{Labels.}
+In the spirit of a Taylor rule \citep{taylor1993discretion}, inflation above the 2\,\% target or rising and a tight or
+tightening labor market call for tighter monetary policy, and the opposite calls for easier
+policy. Let $\bar\pi_i$ and $\bar u_i$ be the mean inflation and unemployment rate over the
+21 business days ending at $t_i$, and $\Delta\bar\pi_i$, $\Delta\bar u_i$ the change of these
+means over the preceding 63 business days (about three months). With
+$d_i^{\pi}, d_i^{u} \in \{0,1\}$ indicating whether the text is about inflation and
+unemployment, the stance score is
+\begin{equation}
+  s_i = d_i^{\pi}\bigl[1.5(\bar\pi_i - 2) + 1.5\,\Delta\bar\pi_i\bigr]
+      - d_i^{u}\bigl[(\bar u_i - 5) + 2\,\Delta\bar u_i\bigr],
+\end{equation}
+so that only the series a text is about enter its label. A text is \emph{dovish} if $s_i$ lies
+below the 27\,\% quantile of the score on the baseline series (all business days 1970--2025),
+\emph{hawkish} if it lies above the 75\,\% quantile, and \emph{neutral} otherwise; the quantiles
+are computed separately for each of the three topic combinations. The resulting label shares
+(27\,\% dovish, 48\,\% neutral, 25\,\% hawkish) reproduce those of the test split of the
+human-annotated FOMC sentences of \citet{shah-etal-2023-trillion}, whose label coding we adopt.
+
+\paragraph{Prompt.}
+The system prompt casts the model as a member of the FOMC writing a passage of an FOMC document.
+The document type (post-meeting statement, minutes or Record of Policy Actions, the Chair's
+press conference, congressional testimony, or a speech by a Governor or Reserve Bank president)
+is drawn at random from those that existed at $t_i$. The user prompt contains five inputs:
+(i)~the values of each relevant series over the last 21 business days, together with the
+reference points of 2\,\% inflation and 5\,\% unemployment;
+(ii)~the target length;
+(iii)~the label with a short definition;
+(iv)~the period, which sets only the tone of the text: IN texts convey a sudden shock
+(structural break), turbulence and conflicting signals (variance), or a common force driving
+prices and the labor market (correlation); IN texts of the baseline, whose series is not
+perturbed, only convey heightened attention; OUT texts read as routine; and
+(v)~the date, with the instruction to draw on real developments up to that date only where they
+agree with the label and the period.
+For variety, the prompt also names up to $n+1$ narrative themes for a text of $n$ sentences
+(e.g.\ supply bottlenecks, layoff announcements), drawn from era-appropriate lists for each
+series and, with probability 0.35, from a list of themes shared by both; themes that point
+against the label are excluded. In addition, one of ten opening styles is prescribed. All random
+choices are seeded with the observation id, so every prompt can be reproduced; the model output
+itself is not deterministic.
+
+The target length is taken from a randomly drawn sentence of the same FOMC test split, clipped to
+5--79 words. As a result, 97\,\% of the generated texts consist of a single sentence, with
+31.6 words on average (median 29), close to the reference sentences (97\,\% single sentences,
+mean 31.2, median 28 words).
+
+\paragraph{Avoiding shortcuts.}
+The label must not be recoverable from surface cues alone. The texts may not name the indicators
+(e.g.\ \textit{inflation}, \textit{CPI}, \textit{unemployment}, \textit{payrolls}), only
+paraphrase them (\textit{the pace at which everyday prices are rising}), and may not state
+figures, so that quantitative information is available only in the time series. The stance has
+to be conveyed through the economic conditions described: when texts were allowed to state the
+policy conclusion (\textit{firmer policy}, \textit{remain accommodative}), a bag-of-words
+classifier reached about 99\,\% accuracy on 5\,000 texts in pilot runs.
+% TODO: confirm the 99 % pilot result and describe its setup (classifier, features), or drop it.
+We therefore forbid 28 policy terms (e.g.\ \textit{tightening}, \textit{accommodative},
+\textit{rate cut}, \textit{stance}) and require neutral texts to describe either unremarkable
+conditions or offsetting developments. The model mostly complies: no text states a percentage,
+but 1.0--2.3\,\% of the texts per dataset name an indicator (mostly \textit{inflation},
+\textit{unemployment} or \textit{joblessness}) and at most 0.34\,\% contain a forbidden policy
+term. These texts are kept and flagged in the metadata.
+
+\paragraph{Ambiguity and label noise.}
+Real FOMC sentences are partly uninformative, and their annotations are partly disputed. We
+mimic both. About 10\,\% of the observations (realized: 11\,\%) become content-free filler
+passages, such as procedural remarks, statements about the institution or press-conference
+phrases, whose label is drawn uniformly at random. Of the remaining texts, 10\,\% keep the text
+written for the series-implied stance but receive one of the two other labels at random; for
+these, neither the text nor the series supports the label. Consequently, even a classifier that
+recovers the series-implied stance perfectly reaches an expected accuracy of at most about
+83\,\%.
+
+\paragraph{Datasets.}
+We create the baseline and nine perturbed datasets (structural break, variance and correlation,
+each at low, medium and high intensity), each with 5\,000 texts, 2\,500 of them in IN periods.
+Outside the windows the perturbed series equal the baseline, so the OUT texts are generated once
+for the baseline and reused, with their labels, in all perturbed datasets. Only the IN texts are
+generated anew from each dataset's own series, so that the history in the prompt reflects the
+perturbation. For at most 1.7\,\% of the reused OUT texts, the 63-day look-back of a perturbed
+series reaches into a window and would imply a different label; we keep the baseline label.
+Because the labels follow each dataset's own series, the label shares differ between datasets:
+the share of neutral labels is 45\,\% in the baseline (dovish 28\,\%, hawkish 27\,\%) and
+falls to 38--41\,\% in the structural-break datasets, whose breaks push the score beyond the
+thresholds. Answers in which the model left notes on its own output (e.g.\ \textit{Word count
+check: roughly 56--58 words}) were requested again up to two times during generation. Texts that
+still contained such notes, and IN texts that repeated an earlier text word for word, were
+regenerated afterwards with the same prompt; this affected 0.9--1.6\,\% of the texts per
+dataset. In total, 27\,500 distinct texts were generated. Table~\ref{tab:examples} shows
+examples.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}p{0.22\columnwidth}p{0.74\columnwidth}@{}}
+\toprule
+Label & Text \\
+\midrule
+dovish \newline (OUT, 2012) &
+  Where fuel costs surged a year ago, their recent fall has pulled headline price growth lower,
+  while the share of people seeking work remains stubbornly elevated. \\
+neutral \newline (OUT, 2024) &
+  Everyday price growth has slowed only gradually, while jobseeker numbers have held steady near
+  normal levels. \\
+hawkish \newline (OUT, 1971) &
+  Price increases, particularly for food, continue to outpace household budgets, and the
+  jobseeker share remains low by historical standards. \\
+hawkish \newline (IN, struct.\ high, 1974) &
+  Businesses report that the pace at which everyday prices are rising has jumped abruptly, and
+  that the pool of job-seekers relative to vacancies remains uncomfortably small. \\
+random \newline (filler, 2020) &
+  Economic forecasts are inherently uncertain, and we should bear in mind that our projections
+  can turn out to be wrong in ways that are difficult to anticipate. \\
+\bottomrule
+\end{tabular}
+\caption{Generated texts. All non-filler examples are about both series; the label of a filler
+passage is drawn at random.}
+\label{tab:examples}
+\end{table}
+
+\section{Model Architecture}
+sadasda
+\section{Experimental Setup}
+asddasdsa
+
+\section{Results \& Discussion}
+dggfdgdf
+
+\section{Conclusion \& Future Work}
+adsadasdas
+\section{Bibliographical References}
+
+fddiugi
+
+\subsection{Appendices}
+hjfhgfhfg
+\section{Bibliographical References}\label{sec:reference}
+
+\bibliographystyle{lrec2026-natbib}
+\bibliography{lrec2026-example}
+\bibliographystylelanguageresource{lrec2026-natbib}
+\bibliographylanguageresource{languageresource}
+
+
+\end{document}
+
+%%% Local Variables:
+%%% mode: latex
+%%% TeX-master: t
+%%% End:
